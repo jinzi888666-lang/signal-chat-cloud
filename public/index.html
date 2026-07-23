@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Signal 风格聊天室</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-gray-900 text-gray-100 h-screen flex flex-col">
+    <div id="login-modal" class="fixed inset-0 bg-gray-950 flex items-center justify-center z-50">
+        <div class="bg-gray-800 p-8 rounded-xl shadow-2xl w-96 border border-gray-700">
+            <h2 class="text-2xl font-bold mb-6 text-center text-blue-400">Signal 聊天室登录</h2>
+            <input type="text" id="username" placeholder="请输入账号（英文）" class="w-full bg-gray-900 border border-gray-700 rounded p-3 mb-4 focus:outline-none focus:border-blue-500">
+            <input type="password" id="password" placeholder="请输入密码" class="w-full bg-gray-900 border border-gray-700 rounded p-3 mb-4 focus:outline-none focus:border-blue-500">
+            <input type="text" id="displayname" placeholder="昵称（可选）" class="w-full bg-gray-900 border border-gray-700 rounded p-3 mb-6 focus:outline-none focus:border-blue-500">
+            <button onclick="login()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold p-3 rounded transition">登录 / 注册</button>
+            <p id="login-err" class="text-red-400 text-sm mt-3 text-center"></p>
+        </div>
+    </div>
+
+    <div id="chat-app" class="flex-1 flex overflow-hidden hidden">
+        <div class="w-72 bg-gray-950 border-r border-gray-800 flex flex-col">
+            <div class="p-4 border-b border-gray-800 font-bold text-lg text-blue-400 flex justify-between items-center">
+                <span id="current-user-display"></span>
+                <span class="text-xs bg-green-900 text-green-300 px-2 py-1 rounded-full">在线</span>
+            </div>
+            <div class="p-3 text-xs text-gray-400 font-semibold uppercase tracking-wider">聊天列表</div>
+            <div id="chat-list" class="flex-1 overflow-y-auto px-2 space-y-1"></div>
+        </div>
+
+        <div class="flex-1 flex flex-col bg-gray-900">
+            <div id="chat-header" class="h-16 border-b border-gray-800 flex items-center px-6 font-bold text-lg bg-gray-950">🌐 公共大厅</div>
+            <div id="message-container" class="flex-1 overflow-y-auto p-6 space-y-4"></div>
+            <div class="p-4 bg-gray-950 border-t border-gray-800 flex items-center gap-3">
+                <input type="file" id="image-input" accept="image/*" class="hidden" onchange="sendImage(this)">
+                <button onclick="document.getElementById('image-input').click()" class="bg-gray-800 hover:bg-gray-700 px-4 py-3 rounded text-sm transition">🖼️ 发图片</button>
+                <input type="text" id="message-input" placeholder="输入消息..." class="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-4 py-3 focus:outline-none focus:border-blue-500" onkeypress="if(event.key==='Enter') sendMessage()">
+                <button onclick="sendMessage()" class="bg-blue-600 hover:bg-blue-500 px-6 py-3 rounded-lg font-bold transition">发送</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        let currentUser = null;
+        let currentRecipient = 'all';
+        let allMessages = [];
+        let onlineUsersList = [];
+
+        function login() {
+            const username = document.getElementById('username').value.trim();
+            const password = document.getElementById('password').value.trim();
+            const displayName = document.getElementById('displayname').value.trim();
+            if(!username || !password) {
+                document.getElementById('login-err').innerText = '账号和密码不能为空！';
+                return;
+            }
+            socket.emit('login', { username, password, displayName });
+        }
+
+        socket.on('login success', (data) => {
+            currentUser = data.username;
+            document.getElementById('login-modal').classList.add('hidden');
+            document.getElementById('chat-app').classList.remove('hidden');
+            document.getElementById('current-user-display').innerText = data.displayName || data.username;
+            socket.emit('get history');
+        });
+
+        socket.on('login fail', (msg) => {
+            document.getElementById('login-err').innerText = msg;
+        });
+
+        socket.on('update users', (users) => {
+            onlineUsersList = users;
+            renderChatList();
+        });
+
+        function renderChatList() {
+            const listEl = document.getElementById('chat-list');
+            let html = `
+                <div onclick="switchChat('all', '公共大厅')" class="p-3 rounded-lg cursor-pointer ${currentRecipient === 'all' ? 'bg-blue-600 text-white' : 'hover:bg-gray-800 text-gray-300'} font-medium flex items-center justify-between">
+                    <span>🌐 公共大厅群聊</span>
+                </div>
+            `;
+            onlineUsersList.forEach(u => {
+                if (u !== currentUser) {
+                    html += `
+                        <div onclick="switchChat('${u}', '${u}')" class="p-3 rounded-lg cursor-pointer ${currentRecipient === u ? 'bg-blue-600 text-white' : 'hover:bg-gray-800 text-gray-300'} font-medium flex items-center justify-between">
+                            <span>👤 ${u}</span>
+                            <span class="w-2 h-2 rounded-full bg-green-500"></span>
+                        </div>
+                    `;
+                }
+            });
+            listEl.innerHTML = html;
+        }
+
+        function switchChat(recipient, title) {
+            currentRecipient = recipient;
+            document.getElementById('chat-header').innerText = recipient === 'all' ? '🌐 公共大厅' : `👤 与 ${title} 的私聊`;
+            renderChatList();
+            renderMessages();
+        }
+
+        function sendMessage() {
+            const input = document.getElementById('message-input');
+            const text = input.value.trim();
+            if(!text) return;
+            socket.emit('send message', { sender: currentUser, recipient: currentRecipient, type: 'text', text: text });
+            input.value = '';
+        }
+
+        function sendImage(input) {
+            const file = input.files[0];
+            if(!file) return;
+            const formData = new FormData();
+            formData.append('image', file);
+            fetch('/upload', { method: 'POST', body: formData })
+                .then(res => res.json())
+                .then(data => {
+                    if(data.url) {
+                        socket.emit('send message', { sender: currentUser, recipient: currentRecipient, type: 'image', text: data.url });
+                    }
+                });
+            input.value = '';
+        }
+
+        socket.on('new message', (msg) => { allMessages.push(msg); renderMessages(); });
+        socket.on('history messages', (msgs) => { allMessages = msgs; renderMessages(); });
+
+        function renderMessages() {
+            const container = document.getElementById('message-container');
+            container.innerHTML = '';
+            const filtered = allMessages.filter(m => {
+                if (currentRecipient === 'all') return m.recipient === 'all';
+                return (m.sender === currentUser && m.recipient === currentRecipient) || (m.sender === currentRecipient && m.recipient === currentUser);
+            });
+            filtered.forEach(msg => {
+                const isMe = msg.sender === currentUser;
+                const div = document.createElement('div');
+                div.className = `flex flex-col ${isMe ? 'items-end' : 'items-start'}`;
+                let contentHtml = msg.type === 'image' ? `<img src="${msg.text}" class="max-w-xs rounded-lg mt-1 border border-gray-700">` : `<p class="px-4 py-2 rounded-2xl max-w-md ${isMe ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-200'}">${msg.text}</p>`;
+                div.innerHTML = `<span class="text-xs text-gray-400 mb-1">${msg.sender}</span>${contentHtml}`;
+                container.appendChild(div);
+            });
+            container.scrollTop = container.scrollHeight;
+        }
+    </script>
+</body>
+</html>
